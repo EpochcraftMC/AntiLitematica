@@ -2,6 +2,7 @@ package icu.epochcraft.antilitematica.signal
 
 import icu.epochcraft.antilitematica.AntiLitematica
 import icu.epochcraft.antilitematica.event.DetectionType
+import icu.epochcraft.antilitematica.util.Scheduler
 import org.bukkit.entity.Player
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -50,6 +51,15 @@ class ProtocolLibSignalDetector(private val plugin: AntiLitematica) {
 
     /** 启动监听（由 SignalFactory 在确认 ProtocolLib 存在后调用） */
     fun start() {
+        try {
+            startListener()
+        } catch (e: Exception) {
+            shutdown()
+            plugin.logger.warning("ProtocolLib 信号检测启动失败，已跳过: ${e.message}")
+        }
+    }
+
+    private fun startListener() {
         reload()
 
         // 反射获取 ProtocolManager
@@ -62,7 +72,9 @@ class ProtocolLibSignalDetector(private val plugin: AntiLitematica) {
         val tileNbtQuery = playClient.getField("TILE_NBT_QUERY").get(null)
         val entityNbtQuery = playClient.getField("ENTITY_NBT_QUERY").get(null)
 
-        val whitelist: Set<Any> = setOf(useItemOn, tileNbtQuery, entityNbtQuery)
+        val packetTypes: Set<Any> = setOf(useItemOn, tileNbtQuery, entityNbtQuery)
+        val receivingWhitelist = ProtocolLibListenerSupport.createWhitelist(packetTypes, synchronous = true)
+        val sendingWhitelist = ProtocolLibListenerSupport.emptyWhitelist()
 
         // Proxy 实现 PacketListener 接口（避免继承抽象类 PacketAdapter）
         val listenerClass = Class.forName("com.comphenix.protocol.events.PacketListener")
@@ -75,8 +87,10 @@ class ProtocolLibSignalDetector(private val plugin: AntiLitematica) {
         listener = Proxy.newProxyInstance(
             listenerClass.classLoader,
             arrayOf(listenerClass),
-        ) { _, method, args ->
-            when (method.name) {
+        ) { proxy, method, args ->
+            if (method.declaringClass == Any::class.java) {
+                ProtocolLibListenerSupport.objectMethod(proxy, method, args)
+            } else when (method.name) {
                 "onPacketReceiving" -> {
                     runCatching {
                         handleReceiving(args[0], getPlayer, getPacketType, getPacket, setCancelled, useItemOn, tileNbtQuery, entityNbtQuery)
@@ -85,14 +99,19 @@ class ProtocolLibSignalDetector(private val plugin: AntiLitematica) {
                 }
                 "onPacketSending" -> null
                 "getPlugin" -> plugin
-                "getSendingWhitelist" -> emptySet<Any>()
-                "getReceivingWhitelist" -> whitelist
+                "getSendingWhitelist" -> sendingWhitelist
+                "getReceivingWhitelist" -> receivingWhitelist
                 else -> null
             }
         }
 
         manager!!.javaClass.getMethod("addPacketListener", listenerClass).invoke(manager, listener)
         plugin.logger.info("ProtocolLib 信号检测已启用 (EasyPlace=${epEnabled}, NBT=${nbtEnabled})")
+    }
+
+    fun clearPlayer(uuid: UUID) {
+        epCounters.remove(uuid)
+        nbtCounters.remove(uuid)
     }
 
     fun shutdown() {
@@ -135,7 +154,7 @@ class ProtocolLibSignalDetector(private val plugin: AntiLitematica) {
         entityNbtQuery: Any,
     ) {
         val player = getPlayer.invoke(event) as? Player ?: return
-        if (player.hasPermission("antilitematica.bypass")) return
+        if (!plugin.detectionBus.canDetect(player)) return
         val type = getPacketType.invoke(event)
 
         when {
@@ -171,8 +190,7 @@ class ProtocolLibSignalDetector(private val plugin: AntiLitematica) {
         if (packetContainer == null) return false
         return try {
             val getMovingBlockPositions = packetContainer.javaClass.getMethod("getMovingBlockPositions")
-            val list = getMovingBlockPositions.invoke(packetContainer) as? List<*> ?: return false
-            val mop = list.firstOrNull() ?: return false
+            val mop = ProtocolLibListenerSupport.readFirst(getMovingBlockPositions.invoke(packetContainer)) ?: return false
 
             val getBlockPosition = mop.javaClass.getMethod("getBlockPosition")
             val getPosVector = mop.javaClass.getMethod("getPosVector")
@@ -216,6 +234,8 @@ class ProtocolLibSignalDetector(private val plugin: AntiLitematica) {
     // ---------------- 发射到统一管线 ----------------
 
     private fun emit(player: Player, channel: String, reason: String) {
-        plugin.detectionBus.emit(player, channel, reason, DetectionType.SIGNAL)
+        Scheduler.entity(player, plugin) {
+            if (player.isOnline) plugin.detectionBus.emit(player, channel, reason, DetectionType.SIGNAL)
+        }
     }
 }

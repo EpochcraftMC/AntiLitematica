@@ -1,29 +1,24 @@
 package icu.epochcraft.antilitematica.signal
 
 import icu.epochcraft.antilitematica.AntiLitematica
-import icu.epochcraft.antilitematica.detection.ActionType
 import icu.epochcraft.antilitematica.detection.DetectionSource
 import icu.epochcraft.antilitematica.event.DetectionType
+import icu.epochcraft.antilitematica.util.Scheduler
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
+import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.net.SocketAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * FML / Fabric Mod List 深度解析（需服务端安装 ProtocolLib，由 [HandshakeDetectorFactory] 反射加载）。
  *
- * 与通道检测互补：通道检测只能看到"注册了哪些插件通道"，而本检测器在握手阶段
- * 直接解析客户端上报的**完整 mod 列表**（modid + 版本），即使 mod 不注册插件通道
- * （或客户端禁用通道上报）也能精确识别。
- *
- * 拦截范围（反射获取，按 ProtocolLib 版本可用性自动降级）：
- *   - Play.Client.CUSTOM_PAYLOAD：fml:handshake（1.13-1.20.1）/ fabric:handshake（1.16.2-1.20.4）
- *   - Login.Client.CUSTOM_PAYLOAD / Configuration.Client.CUSTOM_PAYLOAD：
- *     fml:login / fabric:login（1.20.2+ / 1.20.5+，需 ProtocolLib 5.2+）
+ * 仅处理客户端实际发送且格式匹配的载荷。缺失列表不代表玩家未安装某个模组。
  *
  * 实现说明：本类不引用任何 ProtocolLib 类型（全反射 + Proxy 实现 PacketListener），
  * 因此编译期无 ProtocolLib 依赖，服务端未安装时由工厂直接跳过。
@@ -38,8 +33,11 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
     // 反射缓存的方法
     private var getPlayer: Method? = null
     private var getPacket: Method? = null
-    private var getStrings: Method? = null
-    private var getByteArrays: Method? = null
+    private lateinit var payloadReader: ProtocolPayloadReader
+    private var isPlayerTemporary: Method? = null
+
+    private data class PendingModList(val parsed: HandshakeParser.ParsedModList, val expiresAt: Long)
+    private val pendingByAddress = ConcurrentHashMap<SocketAddress, PendingModList>()
 
     /** 本次会话已记录过 mod 列表的玩家（防 configuration + play 重复记录） */
     private val recorded = ConcurrentHashMap.newKeySet<UUID>()
@@ -48,7 +46,7 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
     private val sessionMods = ConcurrentHashMap<UUID, HandshakeParser.ParsedModList>()
 
     // ---- 配置缓存 ----
-    private var enabled = false
+    @Volatile private var enabled = false
     private var bannedModIds: Set<String> = emptySet()
     private var detectModChanges = true
     private var logAll = false
@@ -58,6 +56,15 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
 
     /** 启动监听（由 HandshakeDetectorFactory 在确认 ProtocolLib 存在后调用） */
     fun start() {
+        try {
+            startListener()
+        } catch (e: Exception) {
+            shutdown()
+            plugin.logger.warning("Mod List 深度解析启动失败，已跳过: ${e.message}")
+        }
+    }
+
+    private fun startListener() {
         reload()
         if (!enabled) {
             plugin.logger.info("Mod List 深度解析已关闭（config.yml mod-list.enabled）")
@@ -69,7 +76,7 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
         manager = library.getMethod("getProtocolManager").invoke(null)
 
         // 反射获取各阶段 CUSTOM_PAYLOAD 包类型（按 ProtocolLib 版本可用性降级）
-        val whitelist = buildSet<Any> {
+        val packetTypes = buildSet<Any> {
             runCatching {
                 val playClient = Class.forName("com.comphenix.protocol.PacketType\$Play\$Client")
                 add(playClient.getField("CUSTOM_PAYLOAD").get(null))
@@ -83,44 +90,50 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
                 add(configClient.getField("CUSTOM_PAYLOAD").get(null))
             }
         }
-        if (whitelist.isEmpty()) {
+        if (packetTypes.isEmpty()) {
             plugin.logger.warning("ProtocolLib 未暴露 CUSTOM_PAYLOAD 包类型，Mod List 深度解析已跳过")
             return
         }
+        val receivingWhitelist = ProtocolLibListenerSupport.createWhitelist(packetTypes, synchronous = false)
+        val sendingWhitelist = ProtocolLibListenerSupport.emptyWhitelist()
 
         // Proxy 实现 PacketListener 接口（避免继承抽象类 PacketAdapter）
         val listenerClass = Class.forName("com.comphenix.protocol.events.PacketListener")
         val eventClass = Class.forName("com.comphenix.protocol.events.PacketEvent")
         getPlayer = eventClass.getMethod("getPlayer")
         getPacket = eventClass.getMethod("getPacket")
-        val container = Class.forName("com.comphenix.protocol.PacketContainer")
-        getStrings = container.getMethod("getStrings")
-        getByteArrays = container.getMethod("getByteArrays")
+        isPlayerTemporary = eventClass.methods.firstOrNull {
+            it.name == "isPlayerTemporary" && it.parameterCount == 0
+        }
+        payloadReader = ProtocolPayloadReader(eventClass.getMethod("getPacket").returnType)
 
         listener = Proxy.newProxyInstance(
             listenerClass.classLoader,
             arrayOf(listenerClass),
-        ) { _, method, args ->
-            when (method.name) {
+        ) { proxy, method, args ->
+            if (method.declaringClass == Any::class.java) {
+                ProtocolLibListenerSupport.objectMethod(proxy, method, args)
+            } else when (method.name) {
                 "onPacketReceiving" -> {
                     runCatching { handleReceiving(args[0]) }
                     null
                 }
                 "onPacketSending" -> null
                 "getPlugin" -> plugin
-                "getSendingWhitelist" -> emptySet<Any>()
-                "getReceivingWhitelist" -> whitelist
+                "getSendingWhitelist" -> sendingWhitelist
+                "getReceivingWhitelist" -> receivingWhitelist
                 else -> null
             }
         }
 
         manager!!.javaClass.getMethod("addPacketListener", listenerClass).invoke(manager, listener)
         plugin.logger.info(
-            "FML/Fabric Mod List 深度解析已启用（阶段=${whitelist.size}, 禁用 mod=${bannedModIds.size}, 变化追踪=${detectModChanges}）"
+            "FML/Fabric Mod List 深度解析已启用（阶段=${packetTypes.size}, 禁用 mod=${bannedModIds.size}, 变化追踪=${detectModChanges}）"
         )
     }
 
     fun shutdown() {
+        enabled = false
         runCatching {
             if (manager != null && listener != null) {
                 val listenerClass = Class.forName("com.comphenix.protocol.events.PacketListener")
@@ -131,6 +144,7 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
         manager = null
         recorded.clear()
         sessionMods.clear()
+        pendingByAddress.clear()
     }
 
     /** reload 配置缓存 */
@@ -142,7 +156,16 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
         logAll = m.logAllModLists
     }
 
-    /** 玩家退出时清理本次会话记录 */
+    /** 仅接收同一连接在入服前上报的临时记录。 */
+    @EventHandler
+    fun onJoin(event: PlayerJoinEvent) {
+        val address = runCatching { event.player.address }.getOrNull() ?: return
+        val pending = pendingByAddress.remove(address) ?: return
+        if (pending.expiresAt <= System.currentTimeMillis()) return
+        if (event.player.hasPermission("antilitematica.bypass")) return
+        handleParsed(event.player, pending.parsed)
+    }
+
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) {
         val uuid = event.player.uniqueId
@@ -153,20 +176,33 @@ class ModListHandshakeDetector(private val plugin: AntiLitematica) : Listener {
     // ---------------- 包分发 ----------------
 
     private fun handleReceiving(event: Any) {
+        if (!enabled) return
         val player = getPlayer?.invoke(event) as? Player ?: return
-        // 握手阶段（Login/Configuration）可能暂无完整玩家，此处为空则跳过
-        if (player.hasPermission("antilitematica.bypass")) return
-
         val packet = getPacket?.invoke(event) ?: return
-        val channel = (getStrings?.invoke(packet) as? List<*>)?.firstOrNull() as? String ?: return
-        if (!HandshakeParser.isHandshakeChannel(channel)) return
-        val data = (getByteArrays?.invoke(packet) as? List<*>)?.firstOrNull() as? ByteArray ?: return
-
+        val (channel, data) = payloadReader.read(packet) ?: return
         val parsed = HandshakeParser.parse(channel, data) ?: return
-        handleParsed(player, parsed)
+        val temporary = runCatching { isPlayerTemporary?.invoke(event) as? Boolean }
+            .getOrNull() ?: player.javaClass.simpleName.contains("TemporaryPlayer")
+
+        if (temporary) {
+            // TemporaryPlayer does not have a UUID yet. Its address is one of the few safe fields.
+            val address = runCatching { player.address }.getOrNull() ?: return
+            val now = System.currentTimeMillis()
+            pendingByAddress.entries.removeIf { it.value.expiresAt <= now }
+            pendingByAddress[address] = PendingModList(parsed, now + 60_000L)
+            return
+        }
+
+        // ProtocolLib receive callbacks are asynchronous by default. Defer Bukkit and DB work
+        // to the player's owning thread, which also works on Folia.
+        Scheduler.entity(player, plugin) {
+            if (!player.isOnline || player.hasPermission("antilitematica.bypass")) return@entity
+            handleParsed(player, parsed)
+        }
     }
 
     private fun handleParsed(player: Player, parsed: HandshakeParser.ParsedModList) {
+        if (!enabled || !plugin.detectionBus.canDetect(player)) return
         val uuid = player.uniqueId
         // 会话档案（供二次验证交叉核对 + mod 变化追踪）
         sessionMods[uuid] = parsed

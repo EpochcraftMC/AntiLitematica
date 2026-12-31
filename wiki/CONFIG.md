@@ -134,13 +134,9 @@ signals:
     threshold: 15
 ```
 
-## FML / Fabric Mod List 深度解析
+## FML / Fabric Mod List 解析
 
-客户端在握手阶段必定上报完整 mod 列表（modid + 版本），即使 mod 不注册插件通道
-（或客户端禁用通道上报）也能精确识别，与通道检测互补。
-
-> 需要 ProtocolLib。`fml:login` / `fabric:login`（1.20.2+ / 1.20.5+）发生在
-> configuration 阶段，还需 ProtocolLib 5.2+；老版本服务端自动降级到 play 阶段握手。
+需要与目标服务端兼容的 ProtocolLib。只有上报了可识别列表的客户端能触发此功能。部分客户端不会发送列表，或只提供部分信息。建议先使用 LOG 评估变化追踪和交叉验证。
 
 ```yaml
 mod-list:
@@ -208,6 +204,12 @@ ban-backend: auto
 | internal | 强制内置 SQLite |
 
 > 联动外部后端时采用双写：外部封禁插件 + 本地数据库，`list` / `stats` / 登录拦截保持统一。
+
+## 跨服同步
+
+`cross-server-sync.enabled` 默认关闭。只在阻止玩家直连后端且过滤客户端代理消息的可信网络中开启。代理须支持 BungeeCord Forward，Velocity 需开启相应兼容功能。消息依赖在线玩家连接转发，空服和断线期间不保证送达。
+
+7.1.0 的临时封禁使用绝对到期时间。先暂停同步，统一升级所有子服，校准系统时间后再启用。旧消息未携带期限时直接忽略。升级不会自动撤销过往误封。
 
 ## 通知（Discord / QQ）
 

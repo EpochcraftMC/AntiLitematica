@@ -40,8 +40,7 @@ class PlacementGuard(private val plugin: AntiLitematica) : Listener {
     private data class PlayerTracker(
         var bucket: TokenBucket? = null,
         var recentPlacements: ArrayDeque<PlacementSnapshot>? = null,
-        var lastYaw: Float? = null,
-        var lastPitch: Float? = null,
+        val look: PlacementLook = PlacementLook(),
     )
 
     private data class PlacementSnapshot(val time: Long, val blockType: String)
@@ -75,7 +74,8 @@ class PlacementGuard(private val plugin: AntiLitematica) : Listener {
         reachSurvival = ap.reachSurvival
         reachCreative = ap.reachCreative
         extraReachAllowance = ap.extraReachAllowance
-        if (!enabled) trackers.clear()
+        // 令牌桶与配置绑定。重载时清掉旧状态，让新限速和检测参数立即生效。
+        trackers.clear()
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -92,7 +92,7 @@ class PlacementGuard(private val plugin: AntiLitematica) : Listener {
 
     private fun handlePlace(event: Cancellable, p: Player, placed: Block, against: Block, count: Int) {
         if (!enabled) return
-        if (p.hasPermission("antilitematica.bypass")) return
+        if (!plugin.detectionBus.canDetect(p)) return
         if (!applyToCreative && p.gameMode == GameMode.CREATIVE) return
         // 多世界兼容：该世界已禁用防 Printer
         if (plugin.configHolder.worldOverride(p.world.name)?.antiPrinterEnabled == false) return
@@ -134,7 +134,7 @@ class PlacementGuard(private val plugin: AntiLitematica) : Listener {
     private fun consume(p: Player, blocks: Int): Boolean {
         val tracker = trackers.computeIfAbsent(p.uniqueId) { PlayerTracker() }
         if (tracker.bucket == null) {
-            tracker.bucket = TokenBucket.perSecond(maxBlocksPerSecond, maxBlocksPerSecond * 2L.toInt().coerceAtLeast(10))
+            tracker.bucket = TokenBucket.perSecond(maxBlocksPerSecond)
         }
         return tracker.bucket!!.tryConsume(blocks)
     }
@@ -170,17 +170,7 @@ class PlacementGuard(private val plugin: AntiLitematica) : Listener {
     private fun checkNoLookChange(p: Player): Boolean {
         val tracker = trackers.computeIfAbsent(p.uniqueId) { PlayerTracker() }
         val loc: Location = p.location
-        val yaw = loc.yaw
-        val pitch = loc.pitch
-
-        val lastYaw = tracker.lastYaw
-        val lastPitch = tracker.lastPitch
-        tracker.lastYaw = yaw
-        tracker.lastPitch = pitch
-
-        // 视角完全没变（差值 < 0.05°）连续放置 = 自动化特征
-        return lastYaw != null && lastPitch != null &&
-            kotlin.math.abs(yaw - lastYaw) < 0.05f && kotlin.math.abs(pitch - lastPitch) < 0.05f
+        return tracker.look.repeated(loc.yaw, loc.pitch, System.nanoTime() / 1_000_000L, consecutiveWindowMs)
     }
 
     // ---------------- 状态清理 ----------------
@@ -193,11 +183,22 @@ class PlacementGuard(private val plugin: AntiLitematica) : Listener {
     @EventHandler
     fun onWorldChange(event: PlayerChangedWorldEvent) {
         // 换世界重置状态（新世界全新开始）
-        trackers[event.player.uniqueId]?.let { t ->
-            t.bucket = null
-            t.recentPlacements = null
-            t.lastYaw = null
-            t.lastPitch = null
-        }
+        trackers.remove(event.player.uniqueId)
+    }
+}
+
+internal class PlacementLook {
+    private var lastTime: Long? = null
+    private var lastYaw = 0f
+    private var lastPitch = 0f
+
+    fun repeated(yaw: Float, pitch: Float, now: Long, window: Long): Boolean {
+        val previous = lastTime
+        val same = previous != null && now - previous in 0..window &&
+            kotlin.math.abs(yaw - lastYaw) < 0.05f && kotlin.math.abs(pitch - lastPitch) < 0.05f
+        lastTime = now
+        lastYaw = yaw
+        lastPitch = pitch
+        return same
     }
 }

@@ -18,29 +18,43 @@ object DurationParser {
         if (raw == null) return default
         val trimmed = raw.trim()
         if (trimmed.equals("permanent", ignoreCase = true) || trimmed == "-1") return -1L
-        val match = pattern.find(trimmed) ?: return default
+        val match = pattern.matchEntire(trimmed) ?: return default
         val value = match.groupValues[1].toLongOrNull() ?: return default
         val unit = match.groupValues[2].lowercase()
         return when (unit) {
-            "s" -> value * 1_000L
-            "m" -> value * 60_000L
-            "h" -> value * 3_600_000L
-            "d" -> value * 86_400_000L
-            "w" -> value * 604_800_000L
+            "s" -> multiplySafely(value, 1_000L)
+            "m" -> multiplySafely(value, 60_000L)
+            "h" -> multiplySafely(value, 3_600_000L)
+            "d" -> multiplySafely(value, 86_400_000L)
+            "w" -> multiplySafely(value, 604_800_000L)
             else -> value // 纯数字按毫秒
         }
     }
 
-    /** 将毫秒时长格式化为人类可读文本（如 "30天"、"permanent"） */
-    fun format(millis: Long): String {
-        if (millis == -1L) return "permanent"
-        if (millis < 60_000L) return "${millis / 1000}s"
-        val minutes = millis / 60_000L
-        if (minutes < 60) return "${minutes}m"
-        val hours = minutes / 60
-        if (hours < 24) return "${hours}h"
-        val days = hours / 24
-        val weeks = days / 7
-        return if (weeks >= 1 && days % 7 == 0L) "${weeks}w" else "${days}d"
+    /** 手动封禁必须显式提供有效时长，不把输入错误当成永久封禁。 */
+    fun parseBanDuration(raw: String?, nowMillis: Long = System.currentTimeMillis()): Long? =
+        parseMillis(raw, 0L).takeIf { it == -1L || it in 1L..(Long.MAX_VALUE - nowMillis) }
+
+    /** 计算封禁到期时间，超大时长饱和到 Long.MAX_VALUE，避免溢出成已过期时间。 */
+    fun expiresAt(nowMillis: Long, durationMillis: Long): Long = when {
+        durationMillis == -1L -> -1L
+        durationMillis <= 0L -> nowMillis
+        nowMillis > Long.MAX_VALUE - durationMillis -> Long.MAX_VALUE
+        else -> nowMillis + durationMillis
+    }
+
+    private fun multiplySafely(value: Long, multiplier: Long): Long =
+        if (value > Long.MAX_VALUE / multiplier) Long.MAX_VALUE else value * multiplier
+
+    /** 保证写回配置后仍能解析出原时长。 */
+    fun format(millis: Long): String = when {
+        millis == -1L -> "permanent"
+        millis == 0L -> "0s"
+        millis % 604_800_000L == 0L -> "${millis / 604_800_000L}w"
+        millis % 86_400_000L == 0L -> "${millis / 86_400_000L}d"
+        millis % 3_600_000L == 0L -> "${millis / 3_600_000L}h"
+        millis % 60_000L == 0L -> "${millis / 60_000L}m"
+        millis % 1_000L == 0L -> "${millis / 1_000L}s"
+        else -> millis.toString()
     }
 }

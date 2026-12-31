@@ -29,6 +29,7 @@ import icu.epochcraft.antilitematica.statistics.BStatsHook
 import icu.epochcraft.antilitematica.statistics.StatsService
 import icu.epochcraft.antilitematica.sync.CrossServerSync
 import icu.epochcraft.antilitematica.update.UpdateChecker
+import org.bukkit.event.HandlerList
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 
@@ -48,6 +49,11 @@ import java.io.File
  * @author 阿清
  */
 class AntiLitematica : JavaPlugin() {
+
+    @Suppress("DEPRECATION")
+    val pluginVersion: String by lazy {
+        if (icu.epochcraft.antilitematica.util.PaperVersion.hasPaperApi) pluginMeta.version else description.version
+    }
 
     lateinit var langManager: LangManager
         private set
@@ -151,13 +157,7 @@ class AntiLitematica : JavaPlugin() {
 
         // 反作弊集成 + ProtocolLib 信号检测
         integrationManager = IntegrationManager(this).also { it.init() }
-        signalDetector = SignalFactory.create(this)
-        signalDetector?.start()
-
-        // FML / Fabric Mod List 深度解析（ProtocolLib，可选）
-        handshakeDetector = HandshakeDetectorFactory.create(this)
-        handshakeDetector?.start()
-        handshakeDetector?.let { server.pluginManager.registerEvents(it, this) }
+        startPacketListeners()
 
         // 菜单（按版本选择实现）
         adminMenu = MenuFactory.create(this)
@@ -193,14 +193,47 @@ class AntiLitematica : JavaPlugin() {
         )
     }
 
+    private fun startPacketListeners() {
+        signalDetector = SignalFactory.create(this)?.also { it.start() }
+        handshakeDetector = HandshakeDetectorFactory.create(this)?.also {
+            it.start()
+            server.pluginManager.registerEvents(it, this)
+        }
+    }
+
+    private fun stopPacketListeners() {
+        signalDetector?.shutdown()
+        signalDetector = null
+        handshakeDetector?.let {
+            HandlerList.unregisterAll(it)
+            it.shutdown()
+        }
+        handshakeDetector = null
+    }
+
+    /** 命令与两种管理菜单共用同一套重载流程。 */
+    @Synchronized
+    fun reloadSettings() {
+        configHolder.reload()
+        placementGuard.reload()
+        commandGuard.reload()
+        detectionService.clearCooldowns()
+        crossServerSync?.let { sync ->
+            if (configHolder.crossServerSyncEnabled != sync.isEnabled) {
+                if (sync.isEnabled) sync.disable() else sync.enable()
+            }
+        }
+        stopPacketListeners()
+        startPacketListeners()
+    }
+
     override fun onDisable() {
         logShutdownBanner()
         AntiLitematicaAPI.shutdown()
         crossServerSync?.disable()
-        signalDetector?.shutdown()
-        handshakeDetector?.shutdown()
-        banManager.stop()
-        database.close()
+        stopPacketListeners()
+        if (::banManager.isInitialized) banManager.stop()
+        if (::database.isInitialized) database.close()
         logger.info("已卸载")
     }
 
@@ -219,11 +252,11 @@ class AntiLitematica : JavaPlugin() {
               ╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝   ╚═╝╚══════╝╚═╝   ╚═╝   ╚══════╝╚═╝     ╚═╝╚═╝  ╚═╝   ╚═╝   ╚═╝╚═╝  ╚═╝  
             """.trimIndent(),
         )
-        logger.info("AntiLitematica v${description.version} enabled | Author: 阿清")
+        logger.info("AntiLitematica v$pluginVersion enabled | Author: 阿清")
     }
 
     /** 关机横幅 */
     private fun logShutdownBanner() {
-        logger.info("AntiLitematica v${description.version} disabled | Author: 阿清")
+        logger.info("AntiLitematica v$pluginVersion disabled | Author: 阿清")
     }
 }

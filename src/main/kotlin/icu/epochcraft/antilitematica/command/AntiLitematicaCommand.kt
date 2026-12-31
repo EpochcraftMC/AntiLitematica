@@ -38,11 +38,7 @@ class AntiLitematicaCommand(private val plugin: AntiLitematica) : CommandExecuto
         // 控制台可用的子命令
         if (sub == "reload") {
             if (!requireAdmin(sender)) return true
-            plugin.configHolder.reload()
-            plugin.placementGuard.reload()
-            plugin.commandGuard.reload()
-            plugin.signalDetector?.reload()
-            plugin.handshakeDetector?.reload()
+            plugin.reloadSettings()
             MessageUtil.send(sender, plugin.configHolder.lang("cmd.reloaded")
                 .replace("{channels}", plugin.configHolder.channels.keys.sorted().joinToString(", ")))
             return true
@@ -161,7 +157,11 @@ class AntiLitematicaCommand(private val plugin: AntiLitematica) : CommandExecuto
         }
 
         // ban 需要时长
-        val duration = DurationParser.parseMillis(args.getOrNull(2), -1L)
+        val duration = DurationParser.parseBanDuration(args.getOrNull(2)) ?: run {
+            MessageUtil.send(sender, plugin.configHolder.lang("common.usage")
+                .replace("{usage}", "/antilitematica ban <玩家> <30m|7d|permanent> [原因]"))
+            return true
+        }
         val reason = args.drop(3).joinToString(" ").ifBlank { plugin.configHolder.lang("ban.reason-admin") }
         plugin.banManager.ban(uuid, target, reason, duration)
         MessageUtil.send(
@@ -234,7 +234,7 @@ class AntiLitematicaCommand(private val plugin: AntiLitematica) : CommandExecuto
     private fun handleVersion(sender: CommandSender) {
         MessageUtil.send(
             sender,
-            plugin.configHolder.lang("cmd.version-current").replace("{version}", plugin.description.version),
+            plugin.configHolder.lang("cmd.version-current").replace("{version}", plugin.pluginVersion),
         )
         val latest = plugin.updateChecker.latestVersion
         when {

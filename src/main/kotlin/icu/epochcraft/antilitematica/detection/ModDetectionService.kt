@@ -22,8 +22,11 @@ class ModDetectionService(
     private val plugin: AntiLitematica,
 ) {
 
-    /** 短时间重复检测冷却表：uuid -> 上次发射时间戳 */
-    private val lastEmittedAt = ConcurrentHashMap<UUID, Long>()
+    private val cooldowns = DetectionCooldowns()
+
+    fun clearCooldowns() = cooldowns.clear()
+
+    fun clearPlayer(uuid: UUID) = cooldowns.remove(uuid)
 
     /** 从一组通道中找出第一个命中的禁用通道 */
     fun findBannedChannel(channels: Collection<String>): String? =
@@ -37,6 +40,7 @@ class ModDetectionService(
         reason: String? = null,
         evidence: String? = null,
     ) {
+        if (!plugin.detectionBus.canDetect(player)) return
         val cfg = plugin.configHolder
         val uuid = player.uniqueId
 
@@ -46,16 +50,10 @@ class ModDetectionService(
             return
         }
 
-        // 2. 冷却检查：避免同一玩家短时间被反复处理
-        val now = System.currentTimeMillis()
-        val last = lastEmittedAt[uuid]
-        if (last != null && now - last < cfg.detectionCooldownMillis) {
-            return
+        val logOnly = plugin.detectionPunisher.actionFor(channel) == ActionType.LOG
+        cooldowns.emit(uuid, logOnly, cfg.detectionCooldownMillis) {
+            plugin.detectionBus.emit(player, channel, reason ?: banReason(channel), typeOf(source), evidence)
         }
-
-        // 3. 发射到统一检测总线（惩罚由管线决定：渐进 / 基础动作）
-        lastEmittedAt[uuid] = now
-        plugin.detectionBus.emit(player, channel, reason ?: banReason(channel), typeOf(source), evidence)
     }
 
     private fun typeOf(source: DetectionSource): DetectionType = when (source) {
@@ -66,4 +64,36 @@ class ModDetectionService(
 
     private fun banReason(channel: String): String =
         plugin.configHolder.lang("detection.ban-reason").replace("{channel}", channel)
+}
+
+/** 分开记录审计与处罚的冷却，事件取消时撤销本次占用。 */
+internal class DetectionCooldowns(private val clock: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    private data class Key(val uuid: UUID, val logOnly: Boolean)
+    private val last = ConcurrentHashMap<Key, Long>()
+
+    fun emit(uuid: UUID, logOnly: Boolean, delay: Long, send: () -> Boolean): Boolean {
+        if (delay <= 0) return send()
+        val key = Key(uuid, logOnly)
+        val now = clock()
+        var accepted = false
+        last.compute(key) { _, previous ->
+            accepted = previous == null || now - previous >= delay
+            if (accepted) now else previous
+        }
+        if (!accepted) return false
+        var handled = false
+        try {
+            handled = send()
+            return handled
+        } finally {
+            if (!handled) last.remove(key, now)
+        }
+    }
+
+    fun clear() = last.clear()
+
+    fun remove(uuid: UUID) {
+        last.remove(Key(uuid, true))
+        last.remove(Key(uuid, false))
+    }
 }

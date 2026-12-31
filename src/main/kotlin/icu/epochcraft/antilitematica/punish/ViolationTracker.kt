@@ -23,6 +23,7 @@ class ViolationTracker(private val plugin: AntiLitematica) {
      * 记录一次违规并返回最新记录。
      * 窗口内计数 +1，窗口外重置为 1；totalViolations 始终累计。
      */
+    @Synchronized
     fun recordViolation(player: Player, world: String?): ViolationRecord {
         val now = System.currentTimeMillis()
         val window = plugin.configHolder.graduatedPunishment.windowMinutes * 60_000L
@@ -51,6 +52,17 @@ class ViolationTracker(private val plugin: AntiLitematica) {
         cache[key(player.uniqueId, world)] = record
         plugin.database.upsertViolation(record)
         return record
+    }
+
+    /** 同步更新数据库与本地缓存，防止迟到的消息覆盖新记录。 */
+    @Synchronized
+    internal fun receive(record: ViolationRecord) {
+        val key = key(record.uuid, record.world)
+        val previous = cache[key] ?: plugin.database.getViolation(record.uuid, record.world)
+        if (previous != null && (previous.lastViolation > record.lastViolation ||
+                previous.lastViolation == record.lastViolation && previous.totalViolations >= record.totalViolations)) return
+        cache[key] = record
+        plugin.database.upsertViolation(record)
     }
 
     private fun isExpired(lastViolation: Long, windowMillis: Long): Boolean =

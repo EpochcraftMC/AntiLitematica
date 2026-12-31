@@ -3,10 +3,10 @@
 ## 安装与兼容
 
 ### Q: 支持哪些服务端？
-**A:** Paper / Spigot / Purpur 1.20.5+。Paper 1.21.7+ 使用原生 Dialog 管理菜单，旧版本自动回退箱子菜单。
+本次针对 Paper 26.4.1 和 Java 25 构建。保留旧版菜单回退功能，旧平台需自行验证。
 
 ### Q: 需要安装 ProtocolLib 吗？
-**A:** 不需要。基础通道检测、封禁、通知等功能零依赖。ProtocolLib 仅用于可选的 EasyPlace / NBT 信号检测，不装也能正常使用其他功能。
+**A:** 不需要。基础通道检测、封禁、通知等功能零依赖。ProtocolLib 用于可选的 EasyPlace、NBT 信号检测和模组列表解析，不装也能正常使用其他功能。
 
 ### Q: 会不会误伤 Forge / Fabric 玩家？
 **A:** 不会。`fml:*` / `fabric:*` 环境通道默认只记录不处理（`detect-forge-handshake` / `detect-fabric-api`），确保正常使用 Forge/Fabric 的玩家不被误踢。

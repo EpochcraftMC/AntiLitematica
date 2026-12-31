@@ -4,7 +4,7 @@
 
 ## 环境要求
 
-- JDK 21+
+- JDK 25+（Paper 26.4.1 API 依赖 Java 25 字节码）
 - Maven 3.8+
 - （可选）IntelliJ IDEA（推荐）
 
@@ -14,7 +14,7 @@
 mvn clean package
 ```
 
-产物：`target/AntiLitematica-7.0.1.jar`（shade 打包，内置 kotlin-stdlib / gson / sqlite-jdbc / bstats）
+产物：`target/AntiLitematica-7.1.0.jar`（shade 打包，内置 kotlin-stdlib / gson / sqlite-jdbc / bstats）
 
 ## 项目结构
 

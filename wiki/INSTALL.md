@@ -1,19 +1,19 @@
-# 安装指南（AntiLitematica 7.0.0）
+# 安装指南（AntiLitematica 7.1.0）
 
 ## 环境要求
 
 | 项目 | 要求 |
 |---|---|
-| 服务端 | Paper / Spigot / Purpur **1.20.5+**（推荐最新 Paper） |
-| Java | **21+** |
-| ProtocolLib | 可选（仅 EasyPlace / NBT 信号检测需要） |
+| 服务端 | 以 **Paper 26.4.1** 为编译目标。旧平台需按实际版本测试。 |
+| Java | 1.20.5–1.21.11 使用 **21+**；Paper 26.1+ 使用 **25+** |
+| ProtocolLib | 可选（EasyPlace、NBT 和握手列表解析需要匹配服务端的版本） |
 | PlaceholderAPI | 可选（提供 `%antilitematica_*%` 占位符） |
 | LiteBans / AdvancedBan | 可选（作为封禁后端联动） |
 
 ## 安装步骤
 
-1. 从 [Releases 页面](https://github.com/EpochcraftMC/AntiLitematica/releases) 下载最新的 `AntiLitematica-7.0.0.jar`
-2. 停止服务器
+1. 使用本次构建的 `AntiLitematica-7.1.0.jar`，或从 [Releases 页面](https://github.com/EpochcraftMC/AntiLitematica/releases) 获取已发布的版本。
+2. 停止服务器，备份原有插件配置和数据库，移除旧版 JAR。跨服网络请统一升级所有子服。
 3. 将 jar 放入 `plugins/` 目录
 4. 启动服务器
 5. 首次启动自动生成：

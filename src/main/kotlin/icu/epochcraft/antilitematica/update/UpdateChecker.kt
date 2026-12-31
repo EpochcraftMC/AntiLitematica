@@ -74,9 +74,9 @@ class UpdateChecker(private val plugin: AntiLitematica) {
         }
         val tag = json.get("tag_name")?.asString ?: return false
         latestVersion = tag.removePrefix("v")
-        hasUpdate = isNewer(latestVersion!!, plugin.description.version)
+        hasUpdate = isNewer(latestVersion!!, plugin.pluginVersion)
         if (hasUpdate) {
-            plugin.logger.info("发现新版本: v${latestVersion}（当前 v${plugin.description.version}），请前往 ${plugin.configHolder.updateRepo} 更新")
+            plugin.logger.info("发现新版本: v${latestVersion}（当前 v${plugin.pluginVersion}），请前往 ${plugin.configHolder.updateRepo} 更新")
         }
         return true
     }

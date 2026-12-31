@@ -15,9 +15,9 @@
 mvn package
 
 # 2. 安装到本地仓库（版本号按实际修改）
-mvn install:install-file -Dfile=target/AntiLitematica-7.0.1.jar \
+mvn install:install-file -Dfile=target/AntiLitematica-7.1.0.jar \
   -DgroupId=icu.epochcraft -DartifactId=AntiLitematica \
-  -Dversion=7.0.1 -Dpackaging=jar
+  -Dversion=7.1.0 -Dpackaging=jar
 ```
 
 ```xml
@@ -25,7 +25,7 @@ mvn install:install-file -Dfile=target/AntiLitematica-7.0.1.jar \
 <dependency>
     <groupId>icu.epochcraft</groupId>
     <artifactId>AntiLitematica</artifactId>
-    <version>7.0.1</version>
+    <version>7.1.0</version>
     <scope>provided</scope>
 </dependency>
 ```
@@ -35,7 +35,7 @@ mvn install:install-file -Dfile=target/AntiLitematica-7.0.1.jar \
 ```kotlin
 // build.gradle.kts
 dependencies {
-    compileOnly(files("libs/AntiLitematica-7.0.1.jar"))
+    compileOnly(files("libs/AntiLitematica-7.1.0.jar"))
 }
 ```
 

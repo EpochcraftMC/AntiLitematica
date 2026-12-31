@@ -7,12 +7,16 @@ package icu.epochcraft.antilitematica.util
  */
 class TokenBucket(private val capacity: Int, private val refillPerSecond: Int) {
 
-    private var tokens: Double = capacity.toDouble()
-    private var lastRefill: Long = System.currentTimeMillis()
+    private val maxTokens = capacity.coerceAtLeast(1).toDouble()
+    private val safeRefillPerSecond = refillPerSecond.coerceAtLeast(0)
+    private var tokens: Double = maxTokens
+    private var lastRefillNanos: Long = System.nanoTime()
 
     /** 尝试消耗 [count] 个令牌，不足返回 false */
     @Synchronized
     fun tryConsume(count: Int): Boolean {
+        if (count < 0) return false
+        if (count == 0) return true
         refill()
         if (tokens >= count) {
             tokens -= count
@@ -22,16 +26,20 @@ class TokenBucket(private val capacity: Int, private val refillPerSecond: Int) {
     }
 
     private fun refill() {
-        val now = System.currentTimeMillis()
-        val elapsedSeconds = (now - lastRefill) / 1000.0
-        if (elapsedSeconds > 0) {
-            tokens = minOf(capacity.toDouble(), tokens + elapsedSeconds * refillPerSecond)
-            lastRefill = now
+        val now = System.nanoTime()
+        val elapsedSeconds = (now - lastRefillNanos) / 1_000_000_000.0
+        if (elapsedSeconds > 0.0) {
+            tokens = minOf(maxTokens, tokens + elapsedSeconds * safeRefillPerSecond)
+            lastRefillNanos = now
         }
     }
 
     companion object {
         /** 按每秒速率创建（容量 = 突发余量） */
-        fun perSecond(rate: Int, capacity: Int = rate * 2): TokenBucket = TokenBucket(capacity, rate)
+        fun perSecond(rate: Int, capacity: Int = burstCapacity(rate)): TokenBucket =
+            TokenBucket(capacity.coerceAtLeast(1), rate.coerceAtLeast(1))
+
+        private fun burstCapacity(rate: Int): Int =
+            (rate.toLong() * 2L).coerceAtLeast(10L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 }

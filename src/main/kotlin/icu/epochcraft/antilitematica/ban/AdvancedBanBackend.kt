@@ -2,6 +2,7 @@ package icu.epochcraft.antilitematica.ban
 
 import icu.epochcraft.antilitematica.AntiLitematica
 import icu.epochcraft.antilitematica.database.BanRecord
+import icu.epochcraft.antilitematica.util.DurationParser
 import org.bukkit.Bukkit
 import java.util.UUID
 
@@ -38,7 +39,7 @@ class AdvancedBanBackend(private val plugin: AntiLitematica) : BanBackend {
         try {
             val a = api
             val end = if (durationMillis == BanRecord.PERMANENT) Long.MAX_VALUE
-            else System.currentTimeMillis() + durationMillis
+            else DurationParser.expiresAt(System.currentTimeMillis(), durationMillis)
             try {
                 // 新版：ban(UUID, executor, reason, end, type)
                 a.managerClass.getMethod(

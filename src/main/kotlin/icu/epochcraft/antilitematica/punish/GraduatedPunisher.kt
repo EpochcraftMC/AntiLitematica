@@ -4,10 +4,8 @@ import icu.epochcraft.antilitematica.AntiLitematica
 import icu.epochcraft.antilitematica.database.BanRecord
 import icu.epochcraft.antilitematica.database.DetectionRecord
 import icu.epochcraft.antilitematica.detection.ActionType
-import icu.epochcraft.antilitematica.detection.ChannelRegistry
 import icu.epochcraft.antilitematica.detection.DetectionContext
 import icu.epochcraft.antilitematica.detection.DetectionHandler
-import icu.epochcraft.antilitematica.event.DetectionType
 import icu.epochcraft.antilitematica.util.MessageUtil
 import icu.epochcraft.antilitematica.util.Scheduler
 import org.bukkit.entity.Player
@@ -34,14 +32,16 @@ class GraduatedPunisher(
         if (!plugin.configHolder.graduatedPunishment.enabled) return false
         // 多世界兼容：该世界已禁用渐进惩罚 → 放行基础动作
         if (plugin.configHolder.worldOverride(ctx.player.world.name)?.graduatedEnabled == false) return false
-        // 环境通道（fml:/fabric:）→ 放行（强制 LOG，防误伤 Forge/Fabric）
-        if (ctx.detectionType == DetectionType.CHANNEL && ChannelRegistry.isEnvironmentChannel(ctx.channel)) return false
-        punish(ctx.player, ctx.channel, ctx.reason)
+        // 仅记录的动作不计入违规次数。
+        if (plugin.detectionPunisher.actionFor(ctx.channel) == ActionType.LOG) return false
+        punish(ctx.player, ctx.channel, ctx.reason, ctx.evidence)
         return true
     }
 
     /** 执行一次渐进惩罚 */
-    fun punish(player: Player, channel: String, reason: String) {
+    fun punish(player: Player, channel: String, reason: String) = punish(player, channel, reason, null)
+
+    private fun punish(player: Player, channel: String, reason: String, evidence: String?) {
         val cfg = plugin.configHolder.graduatedPunishment
         if (!cfg.enabled) return
 
@@ -81,7 +81,7 @@ class GraduatedPunisher(
         when (level.action) {
             PunishmentAction.WARN -> player.sendMessage(msg)
             PunishmentAction.KICK -> Scheduler.entity(player, plugin) {
-                if (player.isOnline) player.kickPlayer(msg)
+                if (player.isOnline) MessageUtil.kick(player, msg)
             }
             PunishmentAction.TEMPBAN ->
                 plugin.banManager.ban(player.uniqueId, player.name, msg, level.durationMillis)
@@ -115,6 +115,7 @@ class GraduatedPunisher(
                 channel = channel,
                 modDescription = "graduated:${level.action.name}",
                 action = mapAction(level.action),
+                evidence = evidence,
             ),
         )
 

@@ -27,7 +27,7 @@ class DetectionBus(private val plugin: AntiLitematica) {
 
     /** 注册检测处理器 */
     fun register(handler: DetectionHandler) {
-        if (handler != null) handlers += handler
+        handlers += handler
     }
 
     /** 移除检测处理器 */
@@ -46,18 +46,15 @@ class DetectionBus(private val plugin: AntiLitematica) {
      * @param ctx 检测上下文
      * @return true 表示有处理器认领
      */
-    fun emit(ctx: DetectionContext): Boolean {
-        // 基岩版玩家豁免（Geyser，基岩版无 Litematica，从源头消除误报）
-        if (plugin.configHolder.bedrockExempt && BedrockPlayerDetector.isBedrockPlayer(ctx.player)) {
-            plugin.logger.fine("基岩版玩家豁免: ${ctx.player.name}")
-            return false
-        }
+    fun canDetect(player: Player): Boolean {
+        val cfg = plugin.configHolder
+        return !player.hasPermission("antilitematica.bypass") &&
+            cfg.worldOverride(player.world.name)?.detectionEnabled != false &&
+            !(cfg.bedrockExempt && BedrockPlayerDetector.isBedrockPlayer(player))
+    }
 
-        // 多世界兼容：该世界已禁用检测
-        if (plugin.configHolder.worldOverride(ctx.player.world.name)?.detectionEnabled == false) {
-            plugin.logger.fine("世界 ${ctx.player.world.name} 已禁用检测: ${ctx.player.name}")
-            return false
-        }
+    fun emit(ctx: DetectionContext): Boolean {
+        if (!canDetect(ctx.player)) return false
 
         // 1. fire Bukkit 事件（外部插件可取消）
         val event = DetectionEvent(ctx.player, ctx.channel, ctx.reason, ctx.detectionType)

@@ -59,21 +59,21 @@ class ModDetectionListener(
         val player = event.player
         val cfg = plugin.configHolder
 
-        Scheduler.globalLater(plugin, cfg.recheckDelayTicks) {
-            if (!player.isOnline) return@globalLater
+        Scheduler.entityLater(player, plugin, cfg.recheckDelayTicks) {
+            if (!player.isOnline) return@entityLater
 
             // 通道复查
             val hit = service.findBannedChannel(player.listeningPluginChannels)
             if (hit != null) {
                 service.handleDetection(player, hit, DetectionSource.CHANNEL)
-                return@globalLater
+                return@entityLater
             }
 
             // Brand 检测
             val brand = player.clientBrandName
             if (brand != null && brand.lowercase() in cfg.brandBlocklist) {
                 service.handleDetection(player, brand, DetectionSource.BRAND)
-                return@globalLater
+                return@entityLater
             }
 
             // Mod List 交叉验证（mod 列表 × 通道 × Brand 三方互证）
@@ -89,7 +89,7 @@ class ModDetectionListener(
                             reason = "Mod 列表含禁用 Mod $modId 但未注册关联通道（疑似通道注销欺骗）",
                             evidence = parsed.summary(),
                         )
-                        return@globalLater
+                        return@entityLater
                     }
                 }
 
@@ -117,6 +117,8 @@ class ModDetectionListener(
     /** 玩家退出时清理 Masa 模组记录 */
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) {
+        service.clearPlayer(event.player.uniqueId)
+        plugin.signalDetector?.clearPlayer(event.player.uniqueId)
         plugin.masaCompat.clearPlayer(event.player)
     }
 }

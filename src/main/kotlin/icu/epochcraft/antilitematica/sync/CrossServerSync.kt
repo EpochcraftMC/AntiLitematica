@@ -1,8 +1,8 @@
 package icu.epochcraft.antilitematica.sync
 
 import icu.epochcraft.antilitematica.AntiLitematica
-import icu.epochcraft.antilitematica.database.BanRecord
 import icu.epochcraft.antilitematica.punish.ViolationRecord
+import icu.epochcraft.antilitematica.util.Scheduler
 import org.bukkit.Bukkit
 import org.bukkit.entity.Player
 import org.bukkit.plugin.messaging.PluginMessageListener
@@ -20,23 +20,13 @@ import java.util.UUID
  *   - `al:punish`     封禁动作广播（全网封禁，防换服绕封）
  *
  * 需在代理环境（BungeeCord / Velocity）使用，config.yml 开启 `cross-server-sync.enabled` 生效。
- * 接收端封禁时置 [suppressBroadcast]，避免本地再次广播形成循环。
+ * 只在可信代理后启用。接收的封禁不会再次广播。
  *
  * @author 阿清
  */
 class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListener {
 
-    companion object {
-        private const val CHANNEL_VIOLATION = "al:violation"
-        private const val CHANNEL_PUNISH = "al:punish"
-        private const val BUNGEECORD_CHANNEL = "BungeeCord"
-    }
-
-    private var enabled = false
-
-    /** 接收跨服封禁时置 true，抑制本地再次广播（防循环） */
-    @Volatile
-    private var suppressBroadcast = false
+    @Volatile private var enabled = false
 
     val isEnabled: Boolean get() = enabled
 
@@ -44,12 +34,12 @@ class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListene
     fun enable() {
         if (!plugin.configHolder.crossServerSyncEnabled) return
         try {
-            Bukkit.getMessenger().registerOutgoingPluginChannel(plugin, BUNGEECORD_CHANNEL)
-            Bukkit.getMessenger().registerIncomingPluginChannel(plugin, CHANNEL_VIOLATION, this)
-            Bukkit.getMessenger().registerIncomingPluginChannel(plugin, CHANNEL_PUNISH, this)
+            Bukkit.getMessenger().registerOutgoingPluginChannel(plugin, ProxyMessage.CHANNEL)
+            Bukkit.getMessenger().registerIncomingPluginChannel(plugin, ProxyMessage.CHANNEL, this)
             enabled = true
-            plugin.logger.info("跨服同步已启用（通道: $CHANNEL_VIOLATION / $CHANNEL_PUNISH）")
+            plugin.logger.info("跨服同步已启用（BungeeCord Forward）")
         } catch (e: Exception) {
+            Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, ProxyMessage.CHANNEL)
             plugin.logger.warning("跨服同步启用失败: ${e.message}")
         }
     }
@@ -57,9 +47,8 @@ class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListene
     fun disable() {
         if (!enabled) return
         try {
-            Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, BUNGEECORD_CHANNEL)
-            Bukkit.getMessenger().unregisterIncomingPluginChannel(plugin, CHANNEL_VIOLATION, this)
-            Bukkit.getMessenger().unregisterIncomingPluginChannel(plugin, CHANNEL_PUNISH, this)
+            Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, ProxyMessage.CHANNEL)
+            Bukkit.getMessenger().unregisterIncomingPluginChannel(plugin, ProxyMessage.CHANNEL, this)
         } catch (_: Exception) {
         }
         enabled = false
@@ -79,24 +68,18 @@ class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListene
                 writeLong(System.currentTimeMillis())
                 writeUTF(player.name)
             }
-            forward(CHANNEL_VIOLATION, data)
+            forward(ProxyMessage.VIOLATION, data)
         } catch (e: Exception) {
             plugin.logger.warning("跨服同步：违规广播失败: ${e.message}")
         }
     }
 
     /** 本地封禁后广播（接收端不再转发，防循环） */
-    fun onLocalBan(uuid: UUID, name: String, reason: String, permanent: Boolean) {
-        if (!enabled || suppressBroadcast) return
+    fun onLocalBan(uuid: UUID, name: String, reason: String, expiresAt: Long) {
+        if (!enabled) return
         try {
-            val data = writeMessage {
-                writeUTF(uuid.toString())
-                writeUTF(if (permanent) "ban" else "tempban")
-                writeUTF(reason)
-                writeLong(System.currentTimeMillis())
-                writeUTF(name)
-            }
-            forward(CHANNEL_PUNISH, data)
+            val data = CrossServerPunishCodec.encode(uuid, name, reason, expiresAt)
+            forward(ProxyMessage.PUNISH, data)
         } catch (e: Exception) {
             plugin.logger.warning("跨服同步：封禁广播失败: ${e.message}")
         }
@@ -105,14 +88,14 @@ class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListene
     /** 通过 BungeeCord Forward 子通道转发到所有子服 */
     private fun forward(subChannel: String, data: ByteArray) {
         val player = Bukkit.getOnlinePlayers().firstOrNull() ?: return
-        val payload = writeMessage {
-            writeUTF("Forward")
-            writeUTF("ALL")
-            writeUTF(subChannel)
-            writeShort(data.size)
-            write(data)
+        val payload = ProxyMessage(subChannel, data).forward()
+        if (Scheduler.isFolia && !Bukkit.isOwnedByCurrentRegion(player)) {
+            Scheduler.entity(player, plugin) {
+                if (enabled && player.isOnline) player.sendPluginMessage(plugin, ProxyMessage.CHANNEL, payload)
+            }
+        } else {
+            player.sendPluginMessage(plugin, ProxyMessage.CHANNEL, payload)
         }
-        player.sendPluginMessage(plugin, BUNGEECORD_CHANNEL, payload)
     }
 
     /** 便捷：写入 DataOutputStream 并返回字节数组 */
@@ -127,10 +110,10 @@ class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListene
     override fun onPluginMessageReceived(channel: String, player: Player, message: ByteArray) {
         if (!enabled) return
         try {
-            val input = DataInputStream(ByteArrayInputStream(message))
-            when (channel) {
-                CHANNEL_VIOLATION -> handleViolation(input)
-                CHANNEL_PUNISH -> handlePunish(input)
+            val forwarded = ProxyMessage.receive(channel, message) ?: return
+            when (forwarded.subChannel) {
+                ProxyMessage.VIOLATION -> DataInputStream(ByteArrayInputStream(forwarded.data)).use(::handleViolation)
+                ProxyMessage.PUNISH -> handlePunish(forwarded.data)
             }
         } catch (e: Exception) {
             plugin.logger.warning("跨服同步：消息处理失败: ${e.message}")
@@ -146,7 +129,8 @@ class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListene
         val timestamp = input.readLong()
         val name = input.readUTF()
 
-        plugin.database.upsertViolation(
+        if (input.available() != 0 || count <= 0 || total < count || timestamp <= 0L) return
+        plugin.violationTracker.receive(
             ViolationRecord(
                 uuid = uuid,
                 playerName = name,
@@ -160,20 +144,21 @@ class CrossServerSync(private val plugin: AntiLitematica) : PluginMessageListene
     }
 
     /** 全网封禁：本地执行封禁（不递归广播） */
-    private fun handlePunish(input: DataInputStream) {
-        val uuid = UUID.fromString(input.readUTF())
-        val action = input.readUTF()
-        val reason = input.readUTF()
-        input.readLong() // timestamp
-        val name = input.readUTF()
-
-        if (action == "ban" || action == "tempban") {
-            suppressBroadcast = true
-            try {
-                plugin.banManager.ban(uuid, name, "[Cross-Server] $reason", BanRecord.PERMANENT)
-            } finally {
-                suppressBroadcast = false
+    private fun handlePunish(message: ByteArray) {
+        val punish = CrossServerPunishCodec.decode(message)
+        val durationMillis = punish.durationMillisAt(System.currentTimeMillis())
+        if (durationMillis == null) {
+            if (punish.action == "tempban") {
+                plugin.logger.warning("收到旧版跨服临时封禁消息，因缺少到期时间已忽略。请同时升级代理网络内所有服务器。")
             }
+            return
         }
+
+        plugin.banManager.banFromNetwork(
+            punish.uuid,
+            punish.name,
+            "[Cross-Server] ${punish.reason}",
+            durationMillis,
+        )
     }
 }

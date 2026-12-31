@@ -8,6 +8,7 @@ import icu.epochcraft.antilitematica.detection.DetectionContext
 import icu.epochcraft.antilitematica.detection.DetectionHandler
 import icu.epochcraft.antilitematica.detection.DetectionSource
 import icu.epochcraft.antilitematica.event.DetectionType
+import icu.epochcraft.antilitematica.util.MessageUtil
 import icu.epochcraft.antilitematica.util.Scheduler
 import org.bukkit.entity.Player
 
@@ -28,24 +29,22 @@ class DetectionPunisher(private val plugin: AntiLitematica) : DetectionHandler {
         return true
     }
 
-    /** 执行基础动作 */
-    fun execute(player: Player, channel: String, type: DetectionType, evidence: String? = null) {
+    internal fun actionFor(channel: String): ActionType {
         val cfg = plugin.configHolder
-        val uuid = player.uniqueId
-
-        // 动作解析：
-        //   mod:hide:*   -> 变化追踪动作（历史有禁用 mod 本次未上报）
-        //   xcheck:*     -> 交叉验证动作（通道/Brand 矛盾）
-        //   mod:*        -> mod-list 策略（按 modid 配置）
-        //   环境通道强制 LOG（防误伤 Forge/Fabric 环境）
-        val action = when {
+        return when {
             channel.startsWith("mod:hide:") -> cfg.modList.changeAction
             channel.startsWith("xcheck:") -> cfg.modList.xcheckAction
             channel.startsWith("mod:") -> cfg.modList.actionFor(channel.removePrefix("mod:"))
             ChannelRegistry.isEnvironmentChannel(channel) -> ActionType.LOG
             else -> cfg.getAction(channel)
         }
+    }
 
+    /** 执行基础动作 */
+    fun execute(player: Player, channel: String, type: DetectionType, evidence: String? = null) {
+        val cfg = plugin.configHolder
+        val uuid = player.uniqueId
+        val action = actionFor(channel)
         when (action) {
             ActionType.BAN -> {
                 val duration = when {
@@ -65,7 +64,7 @@ class DetectionPunisher(private val plugin: AntiLitematica) : DetectionHandler {
                     }
                 }
                 Scheduler.entity(player, plugin) {
-                    if (player.isOnline) player.kickPlayer(cfg.kickMessage)
+                    if (player.isOnline) MessageUtil.kick(player, cfg.kickMessage)
                 }
             }
             ActionType.WARN -> {
@@ -158,7 +157,7 @@ class DetectionPunisher(private val plugin: AntiLitematica) : DetectionHandler {
         )
 
         // 反作弊联动
-        if (!flagged) {
+        if (!flagged && action != ActionType.LOG) {
             plugin.integrationManager.flag(player, "antilitematica:$channel", 1, "$sourceName/${action.name}")
         }
     }

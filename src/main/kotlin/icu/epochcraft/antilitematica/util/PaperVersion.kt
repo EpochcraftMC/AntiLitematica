@@ -21,15 +21,21 @@ object PaperVersion {
 
     private val versionPattern = Regex("""(\d+)\.(\d+)(?:\.(\d+))?""")
 
-    /** 当前服务端版本（如 1.21.7 / 26.2） */
-    val current: Version = parse(Bukkit.getBukkitVersion())
+    val hasPaperApi: Boolean by lazy {
+        runCatching {
+            Class.forName("io.papermc.paper.plugin.configuration.PluginMeta", false, javaClass.classLoader)
+        }.isSuccess
+    }
+
+    /** 当前服务端版本（如 1.21.7 / 26.4.1） */
+    val current: Version by lazy { parse(Bukkit.getBukkitVersion()) }
 
     /**
      * 服务端是否支持 Paper Dialog API。
      *
      * 原版 Dialog 功能于 Minecraft 1.21.6 加入，Paper 从 1.21.6 起提供
      * `io.papermc.paper.dialog.*` / `io.papermc.paper.registry.data.dialog.*` API
-     * （1.21.11 与 26.2 的 Dialog API 类结构完全一致）。
+     * 保留运行时类检查，以兼容未实现该 API 的服务端。
      * 这里同时校验版本号与 API 类是否存在，双保险：
      *   - 旧版本服务端（< 1.21.6）：类不存在 → false → 使用箱子菜单
      *   - 1.21.6+ / 26.x：类存在 → true → 使用 Dialog 菜单
@@ -38,7 +44,7 @@ object PaperVersion {
         current >= Version(1, 21, 6) && hasDialogClasses()
     }
 
-    /** 解析 "1.21.7-R0.1-SNAPSHOT" / "26.2-..." 之类的版本字符串 */
+    /** 解析 "1.21.7-R0.1-SNAPSHOT" / "26.4.1-..." 之类的版本字符串 */
     fun parse(raw: String): Version {
         val match = versionPattern.find(raw) ?: return Version(0, 0, 0)
         return Version(

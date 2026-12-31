@@ -60,7 +60,7 @@ class DialogAdminMenu(private val plugin: AntiLitematica) : AdminMenu {
                     .body(
                         listOf(
                             DialogBody.plainMessage(
-                                Component.text("插件版本: v${plugin.description.version}", NamedTextColor.GRAY),
+                                Component.text("插件版本: v${plugin.pluginVersion}", NamedTextColor.GRAY),
                             ),
                             DialogBody.plainMessage(
                                 Component.text(
@@ -94,7 +94,7 @@ class DialogAdminMenu(private val plugin: AntiLitematica) : AdminMenu {
                             showMain(audience)
                         },
                         button("重载配置", "重新读取 config.yml", NamedTextColor.YELLOW) { _, audience ->
-                            plugin.configHolder.reload()
+                            plugin.reloadSettings()
                             send(audience, "&a配置已重载")
                             showMain(audience)
                         },

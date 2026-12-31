@@ -6,7 +6,7 @@
 
     <groupId>icu.epochcraft</groupId>
     <artifactId>AntiLitematica</artifactId>
-    <version>7.0.1</version>
+    <version>7.1.0</version>
     <packaging>jar</packaging>
 
     <name>AntiLitematica</name>
@@ -14,11 +14,10 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <!-- 兼容 Paper 1.20.5+（要求 Java 21），也兼容更新版本 -->
+        <!-- 使用 JDK 25 编译 Paper 26.4.1 API；插件字节码维持 Java 21 目标 -->
         <maven.compiler.release>21</maven.compiler.release>
         <kotlin.version>2.4.10</kotlin.version>
-        <!-- 按你服务器版本修改，见 https://repo.papermc.io/repository/maven-public/io/papermc/paper/paper-api/ -->
-        <paper.version>26.2.build.111-stable</paper.version>
+        <paper.version>26.4.1.build.94-beta</paper.version>
     </properties>
 
     <repositories>
@@ -71,6 +70,26 @@
             <artifactId>bstats-bukkit</artifactId>
             <version>3.1.0</version>
         </dependency>
+        <!-- 回归测试 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.12.2</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- 只用于验证可选 ProtocolLib 反射适配层，不会打进插件 -->
+        <dependency>
+            <groupId>net.dmulloy2</groupId>
+            <artifactId>ProtocolLib</artifactId>
+            <version>5.4.0</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-buffer</artifactId>
+            <version>4.1.118.Final</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -93,9 +112,32 @@
                             <jvmTarget>21</jvmTarget>
                         </configuration>
                     </execution>
+                    <execution>
+                        <id>test-compile</id>
+                        <phase>test-compile</phase>
+                        <goals>
+                            <goal>test-compile</goal>
+                        </goals>
+                        <configuration>
+                            <jvmTarget>21</jvmTarget>
+                            <sourceDirs>
+                                <source>${project.basedir}/src/test/kotlin</source>
+                            </sourceDirs>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
-            <!-- shade（打包依赖） -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <failIfNoTests>true</failIfNoTests>
+                    <systemPropertyVariables>
+                        <project.version>${project.version}</project.version>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
@@ -108,6 +150,12 @@
                         </goals>
                         <configuration>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <relocations>
+                                <relocation>
+                                    <pattern>org.bstats</pattern>
+                                    <shadedPattern>icu.epochcraft.antilitematica.libs.bstats</shadedPattern>
+                                </relocation>
+                            </relocations>
                             <filters>
                                 <filter>
                                     <artifact>*:*</artifact>

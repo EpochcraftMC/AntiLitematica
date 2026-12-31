@@ -32,30 +32,26 @@ class CommandGuard(private val plugin: AntiLitematica) : Listener {
     private var maxPerWindow = 8
     private var windowMs = 2000L
 
-    /** world -> player -> 上次命令时间 */
-    private val lastCommandMs = ConcurrentHashMap<String, MutableMap<UUID, Long>>()
-    /** world -> player -> 窗口内 burst 计数 */
-    private val burstCount = ConcurrentHashMap<String, MutableMap<UUID, Int>>()
+    private data class Key(val uuid: UUID, val world: String)
+    private val windows = ConcurrentHashMap<Key, CommandWindow>()
 
     /** reload 配置缓存 */
     fun reload() {
         val cg = plugin.configHolder.commandGuard
         enabled = cg.enabled
-        allowedCommands = cg.allowedCommands
-        blockedCommands = cg.blockedCommands
+        allowedCommands = cg.allowedCommands.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        blockedCommands = cg.blockedCommands.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         maxPerWindow = cg.maxPerWindow.coerceAtLeast(1)
         windowMs = cg.windowMs.coerceAtLeast(500)
-        if (!enabled) {
-            lastCommandMs.clear()
-            burstCount.clear()
-        }
+        // 防止旧配置下累积的 burst 计数影响重载后的阈值。
+        windows.clear()
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun onCommand(event: PlayerCommandPreprocessEvent) {
         if (!enabled) return
         val p = event.player
-        if (p.hasPermission("antilitematica.bypass")) return
+        if (!plugin.detectionBus.canDetect(p)) return
         // 多世界兼容：该世界已禁用命令防护
         if (plugin.configHolder.worldOverride(p.world.name)?.commandGuardEnabled == false) return
 
@@ -69,25 +65,10 @@ class CommandGuard(private val plugin: AntiLitematica) : Listener {
         val blocked = blockedCommands.any { b -> cmdLower == b || cmdLower.startsWith("$b ") }
         if (!blocked) return
 
-        // 3. 窗口内 burst 限流
-        val now = System.currentTimeMillis()
-        val cmdMap = lastCommandMs.computeIfAbsent(world) { ConcurrentHashMap() }
-        val burstMap = burstCount.computeIfAbsent(world) { ConcurrentHashMap() }
-
-        val last = cmdMap.put(p.uniqueId, now)
-        val burst: Int = if (last != null && now - last < windowMs) {
-            burstMap.merge(p.uniqueId, 1, Int::plus) ?: 1
-        } else {
-            burstMap[p.uniqueId] = 1
-            1
-        }
-
-        // 连续快速执行 = quick-paste 特征
-        if (burst >= maxPerWindow) {
+        val window = windows.computeIfAbsent(Key(p.uniqueId, world)) { CommandWindow() }
+        if (window.exceeds(System.nanoTime() / 1_000_000L, windowMs, maxPerWindow)) {
             deny(event, p, "command_burst")
-            return
         }
-        deny(event, p, "blocked_command")
     }
 
     /** 判定命中：取消命令并发射到检测总线 */
@@ -104,7 +85,19 @@ class CommandGuard(private val plugin: AntiLitematica) : Listener {
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) {
         val id = event.player.uniqueId
-        lastCommandMs.values.forEach { it.remove(id) }
-        burstCount.values.forEach { it.remove(id) }
+        windows.keys.removeIf { it.uuid == id }
+    }
+}
+
+/** 只保留最近一个窗口内获准的命令时间。 */
+internal class CommandWindow {
+    private val times = ArrayDeque<Long>()
+
+    @Synchronized
+    fun exceeds(now: Long, window: Long, limit: Int): Boolean {
+        while (times.isNotEmpty() && now - times.first() >= window) times.removeFirst()
+        if (times.size >= limit) return true
+        times.addLast(now)
+        return false
     }
 }

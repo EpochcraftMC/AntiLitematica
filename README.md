@@ -18,7 +18,7 @@
 - 1. **进服拦截**：检测到客户端注册禁用插件通道（如 `servux:litematics`）立即处理，不让进服
 - 2. **动作分级**：每个通道可配置 `KICK 踢出 / BAN 封禁 / WARN 警告 / LOG 仅记录`
 - 3. **通道指纹库**：内置已知 mod 通道说明（Litematica / Schematica / malilib / Servux…）
-- 4. **Mod List 深度解析**（需 ProtocolLib）：解析 FML/Fabric 握手上报的完整 mod 列表，不注册通道的 mod 也能精确识别；按 modid 定制动作 + 变化追踪（历史有禁用 mod 本次未上报即处理）+ 三方交叉验证（通道/Brand 互证）
+- 4. **Mod List 解析**（需 ProtocolLib）：按客户端上报的模组 ID 匹配策略，可选择记录列表变化并对照通道和 Brand。
 - 5. **Forge/FML 识别**：识别 `fml:*` 握手通道（仅记录，不误伤）
 - 6. **Fabric 识别**：识别 `fabric:*` 环境通道（仅记录，不误伤）
 - 7. **Brand 拦截**：黑名单客户端标识（`fabric/forge/lunar…`）命中即踢，默认关闭防误伤
@@ -45,7 +45,7 @@
 - 24. **管理员实时通知**：在线管理员（`antilitematica.notify`）即时收到命中信息
 - 25. **封禁后端联动**：LiteBans / AdvancedBan 可选封禁后端（双写 + 自动探测，登录拦截统一）
 - 26. **公开 API**：附属插件开发（查询/封禁/检测联动/统计，见 [docs/API.md](docs/API.md)）
-- 27. **bStats 统计**：匿名统计（可选，config.yml 填插件 ID 启用）
+- 27. **bStats 统计**：可在 `plugins/bStats/config.yml` 关闭。
 
 **管理**
 - 28. **双菜单系统**：Paper 1.21.7+ 原生 Dialog 菜单 / 低版本服务端自动回退箱子菜单
@@ -59,8 +59,7 @@
 
 ## 检测原理
 
-客户端连接服务器时，会通过 `minecraft:register` 数据包上报自己注册的所有**插件通道**（Plugin Channel）。
-Bukkit 会为每个新通道触发 `PlayerRegisterChannelEvent`，插件只需判断通道是否命中禁用列表即可。
+插件通过 `PlayerRegisterChannelEvent` 检查服务端实际收到的插件通道注册信息。
 
 经源码分析（`litematica-26.2` / `Litematica-Forge-1.21.7-neoforge-dev`）：
 
@@ -73,30 +72,11 @@ Bukkit 会为每个新通道触发 `PlayerRegisterChannelEvent`，插件只需�
 
 > 通道列表可在 `config.yml` 中自由扩展，可用于检测任意通过插件通道上报 mod 的客户端。
 
-### Mod List 深度解析（第二层防线）
+### 可选的 Mod List 解析
 
-通道检测存在盲区：**部分 mod 不注册插件通道**，且客户端可禁用通道上报。
-但所有 Forge/NeoForge/Fabric 客户端在**握手阶段必定上报完整 mod 列表**（modid + 版本）：
+安装兼容当前服务端的 ProtocolLib 后，插件会尝试从 `fml:handshake`、`fml:login`、`fabric:handshake` 和 `fabric:login` 读取能识别的载荷。只有客户端主动提供且符合解析格式的数据才能被记录。仅安装 ProtocolLib 无法保证读到完整模组列表，也无法保证识别所有纯客户端模组。
 
-| 协议 | 通道 | 阶段 | 覆盖版本 |
-|---|---|---|---|
-| FML | `fml:handshake` | play | Forge / NeoForge 1.13 - 1.20.1 |
-| FML | `fml:login` | configuration | Forge / NeoForge 1.20.2+（需 ProtocolLib 5.2+） |
-| Fabric | `fabric:handshake` | play | Fabric 1.16.2 - 1.20.4 |
-| Fabric | `fabric:login` | configuration | Fabric 1.20.5+（需 ProtocolLib 5.2+） |
-
-插件拦截并解析握手包，提取 modid 列表与黑名单比对（如 `litematica`、`litematica-printer`、`servux`），
-命中即走统一惩罚管线，并把**完整 mod 列表存为证据**（`history` 可查看）。
-即使 mod 不注册任何插件通道也能精确识别。
-
-**策略化**：每个 modid 可单独配置 `KICK / BAN / WARN / LOG` 与封禁时长（`banned-mod-ids` 下的 map 配置）。
-
-**变化追踪**：每次握手把完整 mod 列表持久化到 `player_mods` 档案。
-若玩家历史安装过禁用 mod、本次握手却未上报（疑似进服前卸载），触发 `change-action` 处理——堵住"卸了再进、进了再装"的绕过路径。
-
-**交叉验证**（进服二次验证阶段）：mod 列表 × 通道 × Brand 三方互证：
-- mod 列表含禁用 mod 但未注册关联通道 → 疑似通道注销欺骗（`xcheck:channel:*`）
-- mod 加载器与 Brand 矛盾（如 Fabric mod 列表 + vanilla Brand）→ 疑似伪装（`xcheck:brand:*`）
+`mod-list.banned-mod-ids` 配置各模组的处理动作。变化追踪和交叉验证属于辅助信号，缺少历史模组或关联通道可能是正常现象。建议先使用 `LOG` 评估本服客户端的表现。开启列表记录时，请告知玩家并按需管理 SQLite 中的档案。
 
 ## 菜单系统（版本自适应）
 
@@ -122,37 +102,44 @@ Bukkit 会为每个新通道触发 `PlayerRegisterChannelEvent`，插件只需�
 
 ## 构建
 
-要求：JDK 21+（本机使用 JDK 25 构建）、Maven 3.8+
+要求：JDK 25+、Maven 3.8+。插件字节码仍以 Java 21 为目标。
 
 ```bash
-mvn clean package
+mvn clean verify
 ```
 
 **一条命令完成打包**：shade 把 kotlin-stdlib + gson + sqlite-jdbc 内置进 jar，无需额外安装依赖。
 
-产物：`target/AntiLitematica-7.0.1.jar`（15MB，内置全部依赖）
+产物：`target/AntiLitematica-7.1.0.jar`（内置运行时依赖）
 
 如需适配其他 Paper 版本，修改 `pom.xml` 中的 `<paper.version>`：
 
 ```xml
-<paper.version>26.2.build.111-stable</paper.version>
+<paper.version>26.4.1.build.94-beta</paper.version>
 ```
+
+本次基于 26.4.1 的 beta 构建验证。保留了旧版插件 API 声明，具体服务器兼容性还取决于运行环境和第三方插件。
 
 > 源码完全开源、类名未混淆，方便二次开发与审计。
 
 ## 安装
 
-1. 将 `AntiLitematica-7.0.1.jar` 放入服务端 `plugins/` 目录
-2. 重启服务端（或执行 `reload`）
-3. 首次启动自动生成 `plugins/AntiLitematica/config.yml`
+1. Paper 26.4.1 请使用 Java 25。停服后备份 `plugins/AntiLitematica/`，包括配置和 `data.db`。
+2. 替换旧版 JAR，只保留一份 `AntiLitematica-7.1.0.jar`，然后启动服务器。首次启动会生成配置。
+3. 修改配置后用 `/alt reload`。替换插件文件需重启服务器。
+4. 跨服同步默认关闭。如已启用，先暂停同步，统一更新所有子服后再启用。旧版缺少到期时间的临时封禁会被跳过。历史误封需要管理员核对后解封。
 
 ## 配置（config.yml）
 
 ```yaml
 # 要检测的插件通道
-banned-channels:
-  - "servux:litematics"   # Litematica 投影（Fabric/Forge）
-  - "schematica"          # Schematica
+channels:
+  "servux:litematics":
+    action: KICK
+    ban-duration: 30d
+  "schematica":
+    action: KICK
+    ban-duration: 30d
 
 # 踢出消息（支持 & 颜色代码）
 kick-message: "&c检测到你安装了不允许的 Mod（Litematica 投影），&7请移除后重新加入服务器！"

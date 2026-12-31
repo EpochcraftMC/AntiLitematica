@@ -3,9 +3,10 @@ package icu.epochcraft.antilitematica.ban
 import icu.epochcraft.antilitematica.AntiLitematica
 import icu.epochcraft.antilitematica.database.BanRecord
 import icu.epochcraft.antilitematica.database.DetectionDatabase
+import icu.epochcraft.antilitematica.util.DurationParser
 import icu.epochcraft.antilitematica.util.Scheduler
 import org.bukkit.Bukkit
-import org.bukkit.entity.Player
+import icu.epochcraft.antilitematica.util.MessageUtil
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -59,13 +60,21 @@ class BanManager(
      * @param durationMillis 时长（毫秒），[BanRecord.PERMANENT] 表示永久
      */
     fun ban(uuid: UUID, name: String, reason: String, durationMillis: Long) {
-        val expiresAt = if (durationMillis == BanRecord.PERMANENT) BanRecord.PERMANENT
-        else System.currentTimeMillis() + durationMillis
+        applyBan(uuid, name, reason, durationMillis, broadcast = true)
+    }
+
+    /** 接收跨服封禁时执行本地处罚，但不把消息再次广播。 */
+    internal fun banFromNetwork(uuid: UUID, name: String, reason: String, durationMillis: Long) {
+        applyBan(uuid, name, reason, durationMillis, broadcast = false)
+    }
+
+    private fun applyBan(uuid: UUID, name: String, reason: String, durationMillis: Long, broadcast: Boolean) {
+        val expiresAt = DurationParser.expiresAt(System.currentTimeMillis(), durationMillis)
 
         backend.ban(uuid, name, reason, durationMillis)
 
         // 跨服同步：广播封禁（全网封禁，接收端不递归广播）
-        plugin.crossServerSync?.onLocalBan(uuid, name, reason, durationMillis == BanRecord.PERMANENT)
+        if (broadcast) plugin.crossServerSync?.onLocalBan(uuid, name, reason, expiresAt)
 
         // 外部后端联动时同步写本地数据库（list / stats / 登录拦截统一查询）
         if (!isInternal) {
@@ -81,7 +90,7 @@ class BanManager(
                     val msg = plugin.configHolder.lang("ban.kick")
                         .replace("{reason}", reason)
                         .replace("{expires}", if (expiresAt == BanRecord.PERMANENT) "永久" else formatRemaining(expiresAt))
-                    player.kickPlayer(msg)
+                    MessageUtil.kick(player, msg)
                 }
             }
         }
@@ -109,8 +118,8 @@ class BanManager(
     @EventHandler(priority = EventPriority.HIGHEST)
     fun onPreLogin(event: AsyncPlayerPreLoginEvent) {
         val ban = database.getActiveBan(event.uniqueId) ?: return
-        event.disallow(
-            AsyncPlayerPreLoginEvent.Result.KICK_BANNED,
+        MessageUtil.denyLogin(
+            event,
             plugin.configHolder.lang("ban.login")
                 .replace("{reason}", ban.reason)
                 .replace("{expires}", if (ban.expiresAt == BanRecord.PERMANENT) "永久" else formatRemaining(ban.expiresAt)),

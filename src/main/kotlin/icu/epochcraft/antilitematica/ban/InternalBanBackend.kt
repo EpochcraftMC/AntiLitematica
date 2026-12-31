@@ -2,6 +2,7 @@ package icu.epochcraft.antilitematica.ban
 
 import icu.epochcraft.antilitematica.database.BanRecord
 import icu.epochcraft.antilitematica.database.DetectionDatabase
+import icu.epochcraft.antilitematica.util.DurationParser
 import java.util.UUID
 
 /**
@@ -16,8 +17,7 @@ class InternalBanBackend(private val database: DetectionDatabase) : BanBackend {
     override fun isAvailable(): Boolean = true
 
     override fun ban(uuid: UUID, name: String, reason: String, durationMillis: Long) {
-        val expiresAt = if (durationMillis == BanRecord.PERMANENT) BanRecord.PERMANENT
-        else System.currentTimeMillis() + durationMillis
+        val expiresAt = DurationParser.expiresAt(System.currentTimeMillis(), durationMillis)
         database.insertBan(BanRecord(uuid, name, reason, expiresAt = expiresAt))
     }
 

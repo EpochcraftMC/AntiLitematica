@@ -49,5 +49,5 @@ object BedrockPlayerDetector {
 
     /** 兜底：Geyser 默认玩家名前缀 `.`（可在 Geyser 配置中修改） */
     private fun hasGeyserPrefix(player: Player): Boolean =
-        player.name?.startsWith(".") == true
+        player.name.startsWith(".")
 }

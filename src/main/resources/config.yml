@@ -139,14 +139,8 @@ signals:
     threshold: 15
 
 # FML / Fabric Mod List 深度解析（需安装 ProtocolLib）
-# 客户端在握手阶段必定上报完整 mod 列表（modid + 版本），
-# 即使 mod 不注册插件通道（或客户端禁用通道上报）也能精确识别，
-# 与通道检测互补，可覆盖通道检测的全部盲区。
-#   覆盖协议：
-#     - fml:handshake      Forge/NeoForge 1.13-1.20.1（play 阶段）
-#     - fml:login          Forge/NeoForge 1.20.2+（configuration 阶段，需 ProtocolLib 5.2+）
-#     - fabric:handshake   Fabric 1.16.2-1.20.4（play 阶段）
-#     - fabric:login       Fabric 1.20.5+（configuration 阶段，需 ProtocolLib 5.2+）
+# 仅解析客户端主动上报且格式匹配的载荷。列表可能不完整，部分客户端不会发送。
+# 变化和交叉验证是辅助信号，建议先用 LOG 评估，避免将信息缺失误判为违规。
 mod-list:
   enabled: true
   # 禁用 modid -> 策略（小写；支持按 mod 定制动作）
@@ -212,7 +206,8 @@ compatibility:
 
 # 跨服同步（BungeeCord / Velocity 代理环境）
 # 开启后：违规记录与封禁通过插件消息全网同步，防换服绕封/计数清零
-# 频道: al:violation / al:punish
+# 仅用于可信代理网络。BungeeCord Forward 子通道为 al:violation 和 al:punish。
+# 7.1.0+ 临时封禁消息使用新格式，需将代理网络内所有服务器的插件一起更新。
 cross-server-sync:
   enabled: false
 

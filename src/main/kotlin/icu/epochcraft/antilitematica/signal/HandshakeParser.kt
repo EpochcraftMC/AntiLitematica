@@ -7,10 +7,9 @@ import com.google.gson.JsonParser
 /**
  * FML / Fabric 握手 Mod 列表解析器（纯逻辑，零外部依赖）。
  *
- * 原理：所有 Forge/NeoForge/Fabric 客户端在握手阶段**必定**上报完整 mod 列表
- * （modid + 版本），即使 mod 不注册插件通道（或客户端禁用通道上报）也能拿到。
+ * 仅解析客户端主动上报且格式可识别的列表。不能由此推断全部已安装模组。
  *
- * 支持的握手协议：
+ * 可识别的载荷格式：
  *   - `fml:handshake`（Forge / NeoForge 1.13 - 1.20.1）：
  *     包体 = VarInt 类型（0=HELLO）+ VarInt 网络版本 + String FML 版本
  *            + VarInt mod 数量 + N × (String modId, String version)
@@ -132,7 +131,7 @@ object HandshakeParser {
     private fun parseFabricLogin(data: ByteArray): ParsedModList? {
         val buf = BufReader(data)
         val payloadId = buf.readString()
-        if (buf.remaining() <= 0) return null
+        if (!payloadId.contains("modlist", ignoreCase = true) || buf.remaining() <= 0) return null
         val json = buf.readString()
         val mods = extractMods(json) ?: return null
         if (mods.isEmpty()) return null
@@ -160,6 +159,8 @@ object HandshakeParser {
             return null
         }
         val node = root.get("mods") ?: root
+        if (node.isJsonObject && node.asJsonObject.size() > 500) return null
+        if (node.isJsonArray && node.asJsonArray.size() > 500) return null
         return when {
             node.isJsonObject -> extractFromObject(node.asJsonObject)
             node.isJsonArray -> extractFromArray(node.asJsonArray)
@@ -172,7 +173,8 @@ object HandshakeParser {
         obj.entrySet().forEach { (key, value) ->
             val id = key.lowercase()
             if (id.isEmpty() || id.startsWith("__")) return@forEach
-            mods[id] = value?.let { safeString(it) } ?: "?"
+            if (!value.isJsonPrimitive || value.asJsonPrimitive.isBoolean) return@forEach
+            mods[id] = value.asString
         }
         return mods
     }
@@ -192,7 +194,7 @@ object HandshakeParser {
 
     /** JsonElement 安全转 String（version 可能是数字） */
     private fun safeString(element: com.google.gson.JsonElement): String? =
-        if (element.isJsonPrimitive) element.asString else element.toString()
+        if (element.isJsonPrimitive && !element.asJsonPrimitive.isBoolean) element.asString else null
 
     // ---------------- Minecraft 协议原语读取器 ----------------
 
@@ -209,10 +211,10 @@ object HandshakeParser {
             while (true) {
                 if (pos >= data.size) throw IllegalStateException("VarInt 越界")
                 val byte = data[pos++].toInt() and 0xFF
+                if (shift == 28 && byte and 0xF0 != 0) throw IllegalStateException("VarInt 过长")
                 value = value or ((byte and 0x7F) shl shift)
                 if (byte and 0x80 == 0) break
                 shift += 7
-                if (shift > 35) throw IllegalStateException("VarInt 过长")
             }
             return value
         }
@@ -221,8 +223,8 @@ object HandshakeParser {
         fun readString(): String {
             val length = readVarInt()
             if (length < 0 || length > 1 shl 20) throw IllegalStateException("String 长度异常: $length")
-            if (pos + length > data.size) throw IllegalStateException("String 越界: $length")
-            val str = String(data, pos, length, Charsets.UTF_8)
+            if (length > remaining()) throw IllegalStateException("String 越界: $length")
+            val str = data.decodeToString(pos, pos + length, throwOnInvalidSequence = true)
             pos += length
             return str
         }

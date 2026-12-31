@@ -39,7 +39,7 @@ class PlaceholderHook(private val plugin: AntiLitematica) {
 
         override fun getAuthor(): String = "阿清"
 
-        override fun getVersion(): String = plugin.description.version
+        override fun getVersion(): String = plugin.pluginVersion
 
         override fun persist(): Boolean = true
 

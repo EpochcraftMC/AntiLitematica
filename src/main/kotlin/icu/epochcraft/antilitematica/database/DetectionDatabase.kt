@@ -3,6 +3,8 @@ package icu.epochcraft.antilitematica.database
 import icu.epochcraft.antilitematica.AntiLitematica
 import icu.epochcraft.antilitematica.detection.ActionType
 import icu.epochcraft.antilitematica.punish.ViolationRecord
+import java.io.File
+import java.util.logging.Logger
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
@@ -15,14 +17,15 @@ import java.util.UUID
  *
  * @author 阿清
  */
-class DetectionDatabase(private val plugin: AntiLitematica) {
+class DetectionDatabase internal constructor(private val dbFile: File, private val logger: Logger) : AutoCloseable {
+    constructor(plugin: AntiLitematica) : this(plugin.dataFolder.resolve("data.db"), plugin.logger)
 
     private var connection: Connection? = null
 
     /** 初始化连接并建表 */
     fun init() {
-        val dbFile = plugin.dataFolder.resolve("data.db")
         try {
+            Class.forName("org.sqlite.JDBC")
             connection = DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}")
             connection!!.createStatement().use { stmt ->
                 stmt.execute(
@@ -89,13 +92,14 @@ class DetectionDatabase(private val plugin: AntiLitematica) {
             }
             // 旧版本数据库缺少 evidence 列（兼容 ALTER 升级）
             ensureEvidenceColumn()
-            plugin.logger.info("数据库已就绪: ${dbFile.name}")
+            logger.info("数据库已就绪: ${dbFile.name}")
         } catch (e: Exception) {
-            plugin.logger.severe("数据库初始化失败: ${e.message}")
+            close()
+            throw IllegalStateException("数据库初始化失败: ${dbFile.name}", e)
         }
     }
 
-    fun close() {
+    override fun close() {
         runCatching { connection?.close() }
         connection = null
     }
@@ -116,7 +120,7 @@ class DetectionDatabase(private val plugin: AntiLitematica) {
                 ps.setString(7, record.evidence)
                 ps.executeUpdate()
             }
-        }.onFailure { plugin.logger.warning("写入检测记录失败: ${it.message}") }
+        }.onFailure { logger.warning("写入检测记录失败: ${it.message}") }
     }
 
     /** 旧库升级：为 detections 表补充 evidence 列（已存在则跳过） */
@@ -135,10 +139,10 @@ class DetectionDatabase(private val plugin: AntiLitematica) {
                 }
             }
             if (!hasColumn) {
-                connection!!.createStatement().execute("ALTER TABLE detections ADD COLUMN evidence TEXT")
-                plugin.logger.info("检测记录表已升级（新增 evidence 证据列）")
+                connection!!.createStatement().use { it.execute("ALTER TABLE detections ADD COLUMN evidence TEXT") }
+                logger.info("检测记录表已升级（新增 evidence 证据列）")
             }
-        }.onFailure { plugin.logger.warning("检测记录表升级失败: ${it.message}") }
+        }.getOrThrow()
     }
 
     // ---------------- Mod 档案（握手解析的完整 mod 列表） ----------------
@@ -165,7 +169,7 @@ class DetectionDatabase(private val plugin: AntiLitematica) {
                 }
                 ps.executeBatch()
             }
-        }.onFailure { plugin.logger.warning("写入 mod 档案失败: ${it.message}") }
+        }.onFailure { logger.warning("写入 mod 档案失败: ${it.message}") }
     }
 
     /** 读取玩家历史上上报过的全部 mod（mod_id -> version） */
@@ -259,28 +263,19 @@ class DetectionDatabase(private val plugin: AntiLitematica) {
                 ps.setLong(5, ban.expiresAt)
                 ps.executeUpdate()
             }
-        }.onFailure { plugin.logger.warning("写入封禁记录失败: ${it.message}") }
+        }.onFailure { logger.warning("写入封禁记录失败: ${it.message}") }
     }
 
-    fun getActiveBan(uuid: UUID): BanRecord? {
-        var ban: BanRecord? = null
-        runCatching {
-            connection!!.prepareStatement("SELECT * FROM bans WHERE uuid = ?").use { ps ->
-                ps.setString(1, uuid.toString())
-                ps.executeQuery().use { rs ->
-                    if (rs.next()) {
-                        ban = mapBan(rs)
-                        // 已过期的封禁视为不存在，顺手清理
-                        if (ban != null && ban!!.isExpired()) {
-                            removeBan(uuid)
-                            ban = null
-                        }
-                    }
-                }
-            }
+    fun getActiveBan(uuid: UUID): BanRecord? = runCatching {
+        connection!!.prepareStatement(
+            "SELECT * FROM bans WHERE uuid = ? AND (expires_at = ? OR expires_at > ?)"
+        ).use { ps ->
+            ps.setString(1, uuid.toString())
+            ps.setLong(2, BanRecord.PERMANENT)
+            ps.setLong(3, System.currentTimeMillis())
+            ps.executeQuery().use { rs -> if (rs.next()) mapBan(rs) else null }
         }
-        return ban
-    }
+    }.onFailure { logger.warning("查询封禁记录失败: ${it.message}") }.getOrNull()
 
     fun getAllActiveBans(): List<BanRecord> {
         val list = mutableListOf<BanRecord>()
@@ -307,25 +302,15 @@ class DetectionDatabase(private val plugin: AntiLitematica) {
     }
 
     /** 清理所有已过期封禁 */
-    fun purgeExpiredBans(): Int {
-        var removed = 0
-        runCatching {
-            val now = System.currentTimeMillis()
-            connection!!.prepareStatement(
-                "SELECT uuid FROM bans WHERE expires_at != ? AND expires_at <= ?"
-            ).use { ps ->
-                ps.setLong(1, BanRecord.PERMANENT)
-                ps.setLong(2, now)
-                ps.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        removeBan(UUID.fromString(rs.getString("uuid")))
-                        removed++
-                    }
-                }
-            }
+    fun purgeExpiredBans(): Int = runCatching {
+        connection!!.prepareStatement(
+            "DELETE FROM bans WHERE expires_at != ? AND expires_at <= ?"
+        ).use { ps ->
+            ps.setLong(1, BanRecord.PERMANENT)
+            ps.setLong(2, System.currentTimeMillis())
+            ps.executeUpdate()
         }
-        return removed
-    }
+    }.onFailure { logger.warning("清理过期封禁失败: ${it.message}") }.getOrDefault(0)
 
     // ---------------- 误报名单 ----------------
 
@@ -407,7 +392,7 @@ class DetectionDatabase(private val plugin: AntiLitematica) {
                 ps.setLong(7, record.lastViolation)
                 ps.executeUpdate()
             }
-        }.onFailure { plugin.logger.warning("写入违规记录失败: ${it.message}") }
+        }.onFailure { logger.warning("写入违规记录失败: ${it.message}") }
     }
 
     // ---------------- 工具 ----------------

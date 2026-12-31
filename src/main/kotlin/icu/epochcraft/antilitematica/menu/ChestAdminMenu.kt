@@ -12,7 +12,9 @@ import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
-import net.kyori.adventure.text.Component
+import org.bukkit.event.inventory.InventoryDragEvent
+import icu.epochcraft.antilitematica.util.Scheduler
+import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 
 /**
@@ -41,7 +43,7 @@ class ChestAdminMenu(private val plugin: AntiLitematica) : AdminMenu, Listener {
     private data class Session(val inventory: Inventory, val actions: Map<Int, (Player) -> Unit>)
 
     /** 打开中的菜单会话：玩家 UUID -> 会话 */
-    private val sessions = mutableMapOf<UUID, Session>()
+    private val sessions = ConcurrentHashMap<UUID, Session>()
 
     override val modeName: String = "Chest"
 
@@ -59,14 +61,14 @@ class ChestAdminMenu(private val plugin: AntiLitematica) : AdminMenu, Listener {
     // ---------------- 菜单构建 ----------------
 
     private fun buildInventory(player: Player): Pair<Inventory, Map<Int, (Player) -> Unit>> {
-        val inventory = plugin.server.createInventory(null, 54, "§8AntiLitematica 管理")
+        val inventory = plugin.server.createInventory(null, 54, MessageUtil.component("§8AntiLitematica 管理"))
         val actions = mutableMapOf<Int, (Player) -> Unit>()
         val cfg = plugin.configHolder
 
         // ---- 顶部状态栏 ----
         inventory.setItem(
             0,
-            item(Material.PAPER, "§e§lAntiLitematica", listOf("§7管理面板 v${plugin.description.version}", "§7作者: 阿清")),
+            item(Material.PAPER, "§e§lAntiLitematica", listOf("§7管理面板 v${plugin.pluginVersion}", "§7作者: 阿清")),
         )
         inventory.setItem(
             1,
@@ -120,7 +122,7 @@ class ChestAdminMenu(private val plugin: AntiLitematica) : AdminMenu, Listener {
 
         // ---- 操作按钮 ----
         inventory.setItem(47, item(Material.CLOCK, "§e重载配置", listOf("§7重新读取 config.yml")))
-        actions[47] = { p -> cfg.reload(); MessageUtil.send(p, "&a配置已重载"); refresh(p) }
+        actions[47] = { p -> plugin.reloadSettings(); MessageUtil.send(p, "&a配置已重载"); refresh(p) }
 
         inventory.setItem(48, item(Material.SPECTRAL_ARROW, "§b刷新菜单", listOf("§7刷新当前面板")))
         actions[48] = { p -> refresh(p) }
@@ -162,10 +164,24 @@ class ChestAdminMenu(private val plugin: AntiLitematica) : AdminMenu, Listener {
     @EventHandler
     fun onClick(event: InventoryClickEvent) {
         val session = sessions[event.whoClicked.uniqueId] ?: return
+        if (session.inventory != event.view.topInventory) return
         event.isCancelled = true
         val player = event.whoClicked as? Player ?: return
         val action = session.actions[event.rawSlot] ?: return
-        action(player)
+        // InventoryClickEvent 结束后才能安全地切换或关闭菜单。
+        Scheduler.entity(player, plugin) {
+            if (player.isOnline && sessions[player.uniqueId] === session &&
+                player.openInventory.topInventory == session.inventory && player.hasPermission("antilitematica.admin")
+            ) action(player)
+        }
+    }
+
+    @EventHandler
+    fun onDrag(event: InventoryDragEvent) {
+        val session = sessions[event.whoClicked.uniqueId] ?: return
+        if (session.inventory == event.view.topInventory && event.rawSlots.any { it < session.inventory.size }) {
+            event.isCancelled = true
+        }
     }
 
     @EventHandler
@@ -182,8 +198,8 @@ class ChestAdminMenu(private val plugin: AntiLitematica) : AdminMenu, Listener {
     private fun item(material: Material, name: String, lore: List<String>): ItemStack =
         ItemStack(material).apply {
             editMeta { meta ->
-                meta.displayName(Component.text(MessageUtil.colorize(name)))
-                meta.lore(lore.map { Component.text(MessageUtil.colorize(it)) })
+                meta.displayName(MessageUtil.component(name))
+                meta.lore(lore.map { MessageUtil.component(it) })
             }
         }
 

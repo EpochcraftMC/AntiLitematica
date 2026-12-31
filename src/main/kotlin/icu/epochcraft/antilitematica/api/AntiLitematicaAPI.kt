@@ -40,7 +40,7 @@ class AntiLitematicaAPI private constructor(private val plugin: AntiLitematica) 
     // 基础信息
 
     /** 插件版本号 */
-    fun getPluginVersion(): String = plugin.description.version
+    fun getPluginVersion(): String = plugin.pluginVersion
 
     /** 当前语言代码（如 zh_cn / en_us） */
     fun getLanguage(): String = plugin.langManager.currentLang

@@ -351,7 +351,8 @@ class PluginConfig(
         val gpSection = yaml.getConfigurationSection("graduated-punishment")
         graduatedPunishment = if (gpSection != null) {
             val levels = mutableListOf<PunishmentLevel>()
-            gpSection.getConfigurationSection("levels")?.getKeys(false)?.forEach { key ->
+            gpSection.getConfigurationSection("levels")?.getKeys(false)
+                ?.sortedBy { it.toIntOrNull() ?: Int.MAX_VALUE }?.forEach { key ->
                 levels += parsePunishmentLevel(
                     gpSection.getConfigurationSection("levels.$key"),
                     "&c检测到使用投影 mod",
@@ -447,7 +448,7 @@ class PluginConfig(
             }
             ModListConfig(
                 enabled = ml.getBoolean("enabled", false),
-                bannedMods = banned.ifEmpty { ModListConfig.defaultBannedMods() },
+                bannedMods = if (ml.contains("banned-mod-ids")) banned else ModListConfig.defaultBannedMods(),
                 detectModChanges = ml.getBoolean("detect-mod-changes", true),
                 changeAction = ActionType.parse(ml.getString("change-action")),
                 detectXCheck = ml.getBoolean("detect-xcheck", true),
@@ -532,6 +533,8 @@ class PluginConfig(
         ex.set("action", graduatedPunishment.exceedMax.action.name)
         ex.set("reason", graduatedPunishment.exceedMax.reason)
         ex.set("duration", DurationParser.format(graduatedPunishment.exceedMax.durationMillis))
+        ex.set("broadcast", graduatedPunishment.exceedMax.broadcast)
+        ex.set("staff-alert", graduatedPunishment.exceedMax.staffAlert)
 
         // 防 Printer
         val ap = yaml.createSection("anti-printer")
@@ -617,7 +620,7 @@ class PluginConfig(
     /** 添加通道（默认 KICK） */
     fun addChannel(channel: String, action: ActionType = ActionType.KICK): Boolean {
         val normalized = channel.trim().lowercase()
-        if (normalized.isEmpty()) return false
+        if (normalized.isEmpty() || normalized in channels) return false
         channels[normalized] = ChannelActionConfig(action)
         save()
         return true
